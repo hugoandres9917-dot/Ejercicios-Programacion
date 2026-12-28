@@ -1,0 +1,10 @@
+Unit Test Report - 2026-12-23T21:57:10.507426+00:00
+Command: C:\Users\hugoa\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\python.exe -m pytest -v --tb=short
+Exit Code: 4
+================================================================
+
+ImportError while loading conftest 'C:\Users\hugoa\OneDrive\Documentos\Academia Lyfter\modulos\Flask\Ecommerce de mascotas\app\tests\conftest.py'.
+conftest.py:5: in <module>
+    from app import create_app
+E   ModuleNotFoundError: No module named 'app'
+

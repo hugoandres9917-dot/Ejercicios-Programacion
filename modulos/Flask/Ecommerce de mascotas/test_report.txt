@@ -1,0 +1,22 @@
+Unit Test Report - 2026-12-28T21:44:59.459500+00:00
+Command: C:\Users\hugoa\OneDrive\Documentos\Academia Lyfter\modulos\Flask\Ecommerce de mascotas\venv\Scripts\python.exe -m pytest -v --tb=short
+Exit Code: 0
+================================================================
+============================= test session starts =============================
+platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\hugoa\OneDrive\Documentos\Academia Lyfter\modulos\Flask\Ecommerce de mascotas\venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\hugoa\OneDrive\Documentos\Academia Lyfter\modulos\Flask\Ecommerce de mascotas
+collecting ... collected 8 items
+
+app/tests/test_auth_and_users.py::test_register_forces_client_role PASSED [ 12%]
+app/tests/test_auth_and_users.py::test_login_invalid_credentials_returns_401 PASSED [ 25%]
+app/tests/test_auth_and_users.py::test_users_crud_requires_admin PASSED  [ 37%]
+app/tests/test_auth_and_users.py::test_admin_can_create_edit_and_not_self_delete PASSED [ 50%]
+app/tests/test_sales_and_returns.py::test_current_cart_is_read_only_and_returns_404 PASSED [ 62%]
+app/tests/test_sales_and_returns.py::test_create_duplicate_and_cancel_cart PASSED [ 75%]
+app/tests/test_sales_and_returns.py::test_checkout_insufficient_stock_returns_400 PASSED [ 87%]
+app/tests/test_sales_and_returns.py::test_partial_return_restores_stock_and_rejects_over_return PASSED [100%]
+
+============================== 8 passed in 4.99s ==============================
+
+

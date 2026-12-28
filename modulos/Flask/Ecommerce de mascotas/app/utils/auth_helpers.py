@@ -64,3 +64,13 @@ def role_required(*allowed_roles):
         return decorated_function
 
     return decorator
+
+def admin_required(f):
+    @wraps(f)
+    @token_required
+    @role_required("admin")
+    def decorated_function(*args, **kwargs):
+        return f(*args, **kwargs)
+
+    return decorated_function
+

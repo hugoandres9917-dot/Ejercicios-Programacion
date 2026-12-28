@@ -1,5 +1,6 @@
 from flask import Flask, jsonify
 from . import models  # noqa: F401 - asegura que SQLAlchemy registre los modelos
+from .cli import register_commands
 from .config import Config
 from .extensions import db, init_redis
 
@@ -10,12 +11,19 @@ def create_app(config_class: type[Config] = Config) -> Flask:
 
     # Inicializar extensiones
     db.init_app(app)
-    init_redis(app.config["REDIS_URL"])
+    redis_url = app.config.get("REDIS_URL")
+    if redis_url:
+        init_redis(redis_url)
 
     # Registrar blueprints
     from .routes import api_bp
+    from .routes.users import users_bp
 
     app.register_blueprint(api_bp, url_prefix="/api")
+    app.register_blueprint(users_bp, url_prefix="/api")
+
+    # Comandos CLI (ej. flask create-admin)
+    register_commands(app)
 
     # Manejo de errores JSON consistente
     @app.errorhandler(400)

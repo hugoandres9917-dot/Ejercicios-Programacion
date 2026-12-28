@@ -1,8 +1,8 @@
-#sale_service.py
-
+# app/services/sales_service.py
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload, selectinload
 from ..extensions import db
 from ..models import Cart, CartItem, Invoice, InvoiceItem, Product, Return, User
 
@@ -29,6 +29,28 @@ def _parse_positive_int(value, field_name: str) -> int:
 def _generate_invoice_number() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
     return f"INV-{stamp}"
+
+
+def _cart_options():
+    return (
+        selectinload(Cart.items).joinedload(CartItem.product),
+    )
+
+
+def _invoice_options():
+    return (
+        selectinload(Invoice.items).joinedload(InvoiceItem.product),
+        selectinload(Invoice.returns),
+    )
+
+
+def _invalidate_products_cache(product_ids: list[int]) -> None:
+    if not product_ids:
+        return
+    from .product_service import invalidate_product_caches
+
+    for product_id in dict.fromkeys(product_ids):
+        invalidate_product_caches(product_id)
 
 
 def serialize_cart(cart: Cart) -> dict:
@@ -98,17 +120,78 @@ def serialize_invoice(invoice: Invoice) -> dict:
     }
 
 
-def get_or_create_open_cart(user_id: int) -> Cart:
-    cart = (
-        Cart.query.filter_by(user_id=user_id, status="open")
+def get_open_cart(user_id: int) -> Cart | None:
+    """Solo consulta el carrito abierto del usuario (sin crear ni hacer commit)."""
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(user_id=user_id, status="open")
         .order_by(Cart.id.desc())
         .first()
     )
+
+
+def create_cart(user_id: int) -> Cart:
+    """Crea explícitamente un carrito abierto si el usuario no tiene uno."""
+    existing = get_open_cart(user_id)
+    if existing:
+        raise SalesServiceError("User already has an open cart.", 409)
+
+    cart = Cart(user_id=user_id, status="open")
+    db.session.add(cart)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise SalesServiceError("Could not create cart due to a conflict.", 409)
+
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart.id)
+        .first()
+    )
+
+
+def get_or_create_open_cart(user_id: int) -> Cart:
+    cart = get_open_cart(user_id)
     if cart:
         return cart
 
     cart = Cart(user_id=user_id, status="open")
     db.session.add(cart)
+    db.session.commit()
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart.id)
+        .first()
+    )
+
+
+def list_carts(current_user: User, target_user_id: int | None = None) -> list[Cart]:
+    query = Cart.query.options(*_cart_options())
+    if current_user.role == "admin":
+        if target_user_id is not None:
+            query = query.filter_by(user_id=target_user_id)
+    else:
+        query = query.filter_by(user_id=current_user.id)
+    return query.order_by(Cart.id.desc()).all()
+
+
+def cancel_cart(cart_id: int, current_user: User) -> Cart:
+    cart = (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart_id)
+        .first()
+    )
+    if not cart:
+        raise SalesServiceError(f"Cart with ID {cart_id} not found.", 404)
+
+    if current_user.role != "admin" and cart.user_id != current_user.id:
+        raise SalesServiceError("You do not have permission to cancel this cart.", 403)
+
+    if cart.status != "open":
+        raise SalesServiceError(f"Only open carts can be cancelled (current: {cart.status}).", 400)
+
+    cart.status = "cancelled"
     db.session.commit()
     return cart
 
@@ -144,7 +227,11 @@ def add_item_to_cart(user_id: int, data: dict) -> Cart:
         db.session.add(existing_item)
 
     db.session.commit()
-    return cart
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart.id)
+        .first()
+    )
 
 
 def update_cart_item(user_id: int, item_id: int, data: dict) -> Cart:
@@ -169,7 +256,11 @@ def update_cart_item(user_id: int, item_id: int, data: dict) -> Cart:
     item.quantity = quantity
     item.unit_price = product.price
     db.session.commit()
-    return cart
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart.id)
+        .first()
+    )
 
 
 def remove_cart_item(user_id: int, item_id: int) -> Cart:
@@ -183,7 +274,11 @@ def remove_cart_item(user_id: int, item_id: int) -> Cart:
 
     db.session.delete(item)
     db.session.commit()
-    return cart
+    return (
+        Cart.query.options(*_cart_options())
+        .filter_by(id=cart.id)
+        .first()
+    )
 
 
 def checkout_cart(user_id: int, data: dict) -> Invoice:
@@ -197,15 +292,24 @@ def checkout_cart(user_id: int, data: dict) -> Invoice:
             400,
         )
 
-    cart = Cart.query.filter_by(user_id=user_id, status="open").first()
+    cart = (
+        Cart.query.options(*_cart_options())
+        .filter_by(user_id=user_id, status="open")
+        .first()
+    )
     if not cart or not cart.items:
         raise SalesServiceError("Cannot checkout an empty or non-existent open cart.", 400)
+
+    product_ids = [item.product_id for item in cart.items]
+    products_by_id = {
+        p.id: p for p in Product.query.filter(Product.id.in_(product_ids)).all()
+    }
 
     subtotal = Decimal("0.00")
     invoice_items_to_create = []
 
     for cart_item in cart.items:
-        product = db.session.get(Product, cart_item.product_id)
+        product = products_by_id.get(cart_item.product_id)
         if not product or not product.is_active:
             raise SalesServiceError(
                 f"Product ID {cart_item.product_id} is unavailable.",
@@ -253,12 +357,32 @@ def checkout_cart(user_id: int, data: dict) -> Invoice:
         db.session.rollback()
         raise SalesServiceError("Could not complete checkout due to a conflict.", 409)
 
-    return invoice
+    _invalidate_products_cache(product_ids)
+
+    return (
+        Invoice.query.options(*_invoice_options())
+        .filter_by(id=invoice.id)
+        .first()
+    )
+
+
+def list_invoices(current_user: User, target_user_id: int | None = None) -> list[Invoice]:
+    query = Invoice.query.options(*_invoice_options())
+    if current_user.role == "admin":
+        if target_user_id is not None:
+            query = query.filter_by(user_id=target_user_id)
+    else:
+        query = query.filter_by(user_id=current_user.id)
+    return query.order_by(Invoice.id.desc()).all()
 
 
 def get_invoice_by_number(invoice_number: str, current_user: User) -> Invoice:
     normalized = (invoice_number or "").strip().upper()
-    invoice = Invoice.query.filter_by(invoice_number=normalized).first()
+    invoice = (
+        Invoice.query.options(*_invoice_options())
+        .filter_by(invoice_number=normalized)
+        .first()
+    )
     if not invoice:
         raise SalesServiceError(f"Invoice '{invoice_number}' not found.", 404)
 
@@ -268,9 +392,77 @@ def get_invoice_by_number(invoice_number: str, current_user: User) -> Invoice:
     return invoice
 
 
+def update_invoice(invoice_id: int, data: dict) -> Invoice:
+    invoice = (
+        Invoice.query.options(*_invoice_options())
+        .filter_by(id=invoice_id)
+        .first()
+    )
+    if not invoice:
+        raise SalesServiceError(f"Invoice with ID {invoice_id} not found.", 404)
+
+    if "billing_address" in data and data["billing_address"] is not None:
+        cleaned = str(data["billing_address"]).strip()
+        if not cleaned:
+            raise SalesServiceError("billing_address cannot be empty.", 400)
+        invoice.billing_address = cleaned
+
+    if "status" in data and data["status"] is not None:
+        allowed_statuses = {"paid", "partially_returned", "returned", "cancelled"}
+        cleaned_status = str(data["status"]).strip().lower()
+        if cleaned_status not in allowed_statuses:
+            raise SalesServiceError(
+                f"Invalid invoice status. Allowed: {', '.join(sorted(allowed_statuses))}.",
+                400,
+            )
+        invoice.status = cleaned_status
+
+    db.session.commit()
+    return invoice
+
+
+def delete_invoice(invoice_id: int) -> None:
+    invoice = (
+        Invoice.query.options(*_invoice_options())
+        .filter_by(id=invoice_id)
+        .first()
+    )
+    if not invoice:
+        raise SalesServiceError(f"Invoice with ID {invoice_id} not found.", 404)
+
+    product_ids = [item.product_id for item in invoice.items]
+    products_by_id = (
+        {p.id: p for p in Product.query.filter(Product.id.in_(product_ids)).all()}
+        if product_ids
+        else {}
+    )
+
+    restored_product_ids = []
+    for item in invoice.items:
+        pending_qty = item.quantity - item.returned_quantity
+        if pending_qty > 0:
+            product = products_by_id.get(item.product_id)
+            if product:
+                product.stock += pending_qty
+                restored_product_ids.append(product.id)
+
+    db.session.delete(invoice)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise SalesServiceError("Could not delete invoice due to a conflict.", 409)
+
+    _invalidate_products_cache(restored_product_ids)
+
+
 def create_return(invoice_number: str, data: dict) -> Return:
     normalized = (invoice_number or "").strip().upper()
-    invoice = Invoice.query.filter_by(invoice_number=normalized).first()
+    invoice = (
+        Invoice.query.options(*_invoice_options())
+        .filter_by(invoice_number=normalized)
+        .first()
+    )
     if not invoice:
         raise SalesServiceError(f"Invoice '{invoice_number}' not found.", 404)
 
@@ -311,4 +503,5 @@ def create_return(invoice_number: str, data: dict) -> Return:
     invoice.status = "returned" if all_returned else "partially_returned"
 
     db.session.commit()
+    _invalidate_products_cache([invoice_item.product_id])
     return return_record

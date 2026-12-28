@@ -4,16 +4,22 @@ from flask import Blueprint, g, jsonify, request
 from ..services.sales_service import (
     SalesServiceError,
     add_item_to_cart,
+    cancel_cart,
     checkout_cart,
+    create_cart,
     create_return,
+    delete_invoice,
     get_invoice_by_number,
-    get_or_create_open_cart,
+    get_open_cart,
+    list_carts,
+    list_invoices,
     remove_cart_item,
     serialize_cart,
     serialize_invoice,
     update_cart_item,
+    update_invoice,
 )
-from ..utils.auth_helpers import role_required, token_required
+from ..utils.auth_helpers import admin_required, role_required, token_required
 
 sales_bp = Blueprint("sales", __name__)
 
@@ -25,14 +31,55 @@ def _get_json_dict() -> tuple[dict | None, tuple | None]:
     return payload, None
 
 
-# --- Carritos (usuario autenticado sobre su propio carrito abierto) ---
+def _parse_optional_user_id_param() -> tuple[int | None, tuple | None]:
+    raw_user_id = request.args.get("user_id")
+    if raw_user_id is None:
+        return None, None
+    try:
+        user_id = int(raw_user_id)
+    except ValueError:
+        return None, (jsonify({"error": "user_id must be an integer"}), 400)
+    if user_id <= 0:
+        return None, (jsonify({"error": "user_id must be greater than zero"}), 400)
+    return user_id, None
+
+@sales_bp.get("/carts")
+@token_required
+def get_user_carts():
+    target_user_id, err_response = _parse_optional_user_id_param()
+    if err_response:
+        return err_response
+
+    carts = list_carts(g.current_user, target_user_id=target_user_id)
+    return jsonify({"carts": [serialize_cart(c) for c in carts]}), 200
+
+
+@sales_bp.post("/carts")
+@token_required
+def create_user_cart():
+    try:
+        cart = create_cart(g.current_user.id)
+    except SalesServiceError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+    return jsonify({"cart": serialize_cart(cart)}), 201
 
 
 @sales_bp.get("/carts/current")
 @token_required
 def current_cart():
+    cart = get_open_cart(g.current_user.id)
+    if not cart:
+        return jsonify({"error": "No open cart found for user"}), 404
+
+    return jsonify({"cart": serialize_cart(cart)}), 200
+
+
+@sales_bp.patch("/carts/<int:cart_id>/cancel")
+@token_required
+def cancel_user_cart(cart_id: int):
     try:
-        cart = get_or_create_open_cart(g.current_user.id)
+        cart = cancel_cart(cart_id, g.current_user)
     except SalesServiceError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 
@@ -98,6 +145,17 @@ def checkout():
     return jsonify({"invoice": serialize_invoice(invoice)}), 201
 
 
+@sales_bp.get("/invoices")
+@token_required
+def get_user_invoices():
+    target_user_id, err_response = _parse_optional_user_id_param()
+    if err_response:
+        return err_response
+
+    invoices = list_invoices(g.current_user, target_user_id=target_user_id)
+    return jsonify({"invoices": [serialize_invoice(inv) for inv in invoices]}), 200
+
+
 @sales_bp.get("/invoices/<string:invoice_number>")
 @token_required
 def read_invoice(invoice_number: str):
@@ -107,6 +165,32 @@ def read_invoice(invoice_number: str):
         return jsonify({"error": exc.message}), exc.status_code
 
     return jsonify({"invoice": serialize_invoice(invoice)}), 200
+
+
+@sales_bp.route("/invoices/<int:invoice_id>", methods=["PUT", "PATCH"])
+@admin_required
+def edit_invoice(invoice_id: int):
+    payload, err_response = _get_json_dict()
+    if err_response:
+        return err_response
+
+    try:
+        invoice = update_invoice(invoice_id, payload)
+    except SalesServiceError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+    return jsonify({"invoice": serialize_invoice(invoice)}), 200
+
+
+@sales_bp.delete("/invoices/<int:invoice_id>")
+@admin_required
+def remove_invoice(invoice_id: int):
+    try:
+        delete_invoice(invoice_id)
+    except SalesServiceError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+    return jsonify({"message": "Invoice deleted successfully"}), 200
 
 
 # --- Devoluciones (restringido a rol admin) ---

@@ -2,6 +2,14 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.exc import IntegrityError
 from ..extensions import db
 from ..models import Product
+from ..utils.cache import (
+    cache_delete,
+    cache_delete_pattern,
+    cache_get_json,
+    cache_set_json,
+)
+
+PRODUCT_DETAIL_CACHE_TTL = 600  # usa CACHE_DEFAULT_TTL o 10 min
 
 
 class ProductServiceError(Exception):
@@ -37,6 +45,25 @@ def _parse_int_non_negative(value, field_name: str) -> int:
     return parsed
 
 
+def _products_list_cache_key(include_inactive: bool, category: str | None) -> str:
+    normalized_category = (category or "").strip().lower() or "all"
+    return f"products:list:inactive={int(include_inactive)}:cat={normalized_category}"
+
+
+def _product_detail_cache_key(product_id: int, include_inactive: bool) -> str:
+    return f"product:{product_id}:inactive={int(include_inactive)}"
+
+
+def invalidate_product_caches(product_id: int | None = None) -> None:
+    cache_delete("products:all")
+    cache_delete_pattern("products:list:*")
+    if product_id is not None:
+        cache_delete_pattern(f"product:{product_id}:*")
+        cache_delete(f"product:{product_id}")
+    else:
+        cache_delete_pattern("product:*")
+
+
 def serialize_product(product: Product) -> dict:
     return {
         "id": product.id,
@@ -53,6 +80,11 @@ def serialize_product(product: Product) -> dict:
 
 
 def list_products(include_inactive: bool = False, category: str | None = None) -> list[dict]:
+    cache_key = _products_list_cache_key(include_inactive, category)
+    cached = cache_get_json(cache_key)
+    if cached is not None:
+        return cached
+
     query = Product.query
     if not include_inactive:
         query = query.filter(Product.is_active.is_(True))
@@ -60,7 +92,9 @@ def list_products(include_inactive: bool = False, category: str | None = None) -
         query = query.filter(Product.category.ilike(category.strip()))
 
     products = query.order_by(Product.id.asc()).all()
-    return [serialize_product(item) for item in products]
+    serialized = [serialize_product(item) for item in products]
+    cache_set_json(cache_key, serialized, ttl=None)  # respeta CACHE_DEFAULT_TTL
+    return serialized
 
 
 def get_product_by_id(product_id: int, include_inactive: bool = False) -> Product:
@@ -68,6 +102,18 @@ def get_product_by_id(product_id: int, include_inactive: bool = False) -> Produc
     if not product or (not include_inactive and not product.is_active):
         raise ProductServiceError(f"Product with ID {product_id} not found.", 404)
     return product
+
+
+def get_product_payload_by_id(product_id: int, include_inactive: bool = False) -> dict:
+    cache_key = _product_detail_cache_key(product_id, include_inactive)
+    cached = cache_get_json(cache_key)
+    if cached is not None:
+        return cached
+
+    product = get_product_by_id(product_id, include_inactive=include_inactive)
+    payload = serialize_product(product)
+    cache_set_json(cache_key, payload, ttl=PRODUCT_DETAIL_CACHE_TTL)
+    return payload
 
 
 def create_product(data: dict) -> Product:
@@ -100,6 +146,8 @@ def create_product(data: dict) -> Product:
     except IntegrityError:
         db.session.rollback()
         raise ProductServiceError(f"Product with SKU '{sku}' already exists.", 409)
+
+    invalidate_product_caches(product.id)
     return product
 
 
@@ -145,6 +193,7 @@ def update_product(product_id: int, data: dict) -> Product:
         db.session.rollback()
         raise ProductServiceError(f"Product with SKU '{product.sku}' already exists.", 409)
 
+    invalidate_product_caches(product.id)
     return product
 
 
@@ -152,4 +201,5 @@ def deactivate_product(product_id: int) -> Product:
     product = get_product_by_id(product_id, include_inactive=True)
     product.is_active = False
     db.session.commit()
+    invalidate_product_caches(product.id)
     return product
