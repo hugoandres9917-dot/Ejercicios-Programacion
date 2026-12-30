@@ -132,7 +132,7 @@ Los endpoints protegidos requieren autenticación por token (`@token_required`) 
 - `POST /api/sales/checkout` — Descuenta stock, genera `Invoice` (`paid`) y marca el carrito como `checked_out`.
 - `GET /api/sales/invoices` — Lista facturas.
 - `GET /api/sales/invoices/<string:invoice_number>` — Consulta factura por número.
-- `PATCH` / `PUT /api/sales/invoices/<int:invoice_id>` — Actualiza datos permitidos de factura (bloqueando transiciones directas inválidas como `returned` o `cancelled`).
+- `PATCH` / `PUT /api/sales/invoices/<int:invoice_id>` — Actualiza `billing_address` (no permite modificar `status` manualmente; el estado se gestiona en checkout y devoluciones).
 - `DELETE /api/sales/invoices/<int:invoice_id>` — Elimina factura si no tiene devoluciones asociadas (o devuelve `409` si existe `Return`) y restaura stock pendiente.
 - `POST /api/sales/invoices/<string:invoice_number>/returns` — Registra devolución parcial o total (`admin`), reintegra stock y actualiza estado.
 
@@ -158,16 +158,16 @@ Los endpoints protegidos requieren autenticación por token (`@token_required`) 
    ```powershell
    .\venv\Scripts\python.exe -m pip install -r requirements.txt
    ```
-4. Crea el primer usuario administrador con el comando CLI:
+4. Inicializa las tablas en una base de datos vacía arrancando la API una vez (o ejecutando el comando de creación de tablas/migraciones si aplica):
+   ```powershell
+   .\venv\Scripts\python.exe .\run.py
+   ```
+   *(Detén el servidor con `Ctrl + C` una vez creadas las tablas).*
+5. Crea el primer usuario administrador con los parámetros obligatorios de `cli.py`:
    ```powershell
    $env:PYTHONPATH = "."
    $env:FLASK_APP = "app:create_app"
-   flask create-admin
-   ```
-   *(Ajusta los argumentos si tu comando `create-admin` solicita email/password/nombre por flags o variables de entorno.)*
-5. Inicia la API:
-   ```powershell
-   .\venv\Scripts\python.exe .\run.py
+   flask create-admin --email admin@example.com --password "TuPasswordSeguro123" --name "Admin"
    ```
 6. Corre las pruebas y genera el reporte en UTF-8:
    ```powershell

@@ -16,4 +16,4 @@ app/tests/test_sales_and_returns.py::test_create_duplicate_and_cancel_cart PASSE
 app/tests/test_sales_and_returns.py::test_checkout_insufficient_stock_returns_400 PASSED [ 90%]
 app/tests/test_sales_and_returns.py::test_partial_return_restores_stock_and_rejects_over_return PASSED [100%]
 
-============================= 11 passed in 7.54s ==============================
+============================= 11 passed in 7.04s ==============================

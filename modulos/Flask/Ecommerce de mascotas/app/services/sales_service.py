@@ -456,31 +456,14 @@ def update_invoice(invoice_id: int, data: dict) -> Invoice:
         invoice.billing_address = cleaned
 
     if "status" in data and data["status"] is not None:
-        blocked_direct_statuses = {"returned", "cancelled"}
-        allowed_manual_statuses = {"paid", "partially_returned"}
         cleaned_status = str(data["status"]).strip().lower()
-
-        if cleaned_status in blocked_direct_statuses:
-            raise SalesServiceError(
-                f"Status '{cleaned_status}' cannot be set directly via update_invoice; "
-                "use the returns or cancellation workflow.",
-                400,
-            )
-
-        if cleaned_status not in allowed_manual_statuses:
-            raise SalesServiceError(
-                f"Invalid invoice status. Allowed: {', '.join(sorted(allowed_manual_statuses))}.",
-                400,
-            )
-
-        if invoice.status in blocked_direct_statuses and cleaned_status != invoice.status:
-            raise SalesServiceError(
-                f"Cannot change status of a {invoice.status} invoice.",
-                409,
-            )
-
-        invoice.status = cleaned_status
-
+        raise SalesServiceError(
+            f"Cannot update invoice status directly to '{cleaned_status}'; "
+            "invoice status is managed automatically by checkout and returns.",
+            400,
+        )
+        
+        
     db.session.commit()
     _invalidate_invoices_cache(
         invoice_id=invoice.id,
