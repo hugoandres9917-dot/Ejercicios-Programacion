@@ -1,11 +1,10 @@
-#products.py
-
+# products.py
 from flask import Blueprint, g, jsonify, request
 from ..services.product_service import (
     ProductServiceError,
     create_product,
     deactivate_product,
-    get_product_by_id,
+    get_product_payload_by_id,
     list_products,
     serialize_product,
     update_product,
@@ -31,11 +30,14 @@ def get_all_products():
 def get_single_product(product_id: int):
     include_inactive = g.current_user.role == "admin"
     try:
-        product = get_product_by_id(product_id, include_inactive=include_inactive)
+        payload = get_product_payload_by_id(
+            product_id,
+            include_inactive=include_inactive,
+        )
     except ProductServiceError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 
-    return jsonify({"product": serialize_product(product)}), 200
+    return jsonify({"product": payload}), 200
 
 
 @products_bp.post("")
@@ -81,4 +83,3 @@ def remove_product(product_id: int):
         return jsonify({"error": exc.message}), exc.status_code
 
     return jsonify({"product": serialize_product(product), "deleted": True}), 200
-

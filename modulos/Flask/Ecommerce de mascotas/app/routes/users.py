@@ -74,10 +74,7 @@ def create_user_as_admin():
         db.session.rollback()
         return jsonify({"error": "Could not create user"}), 409
 
-    return jsonify({
-        "message": "User created successfully",
-        "user": _serialize_user(user),
-    }), 201
+    return jsonify({"message": "User created successfully","user": _serialize_user(user),}), 201
 
 
 @users_bp.route("/<int:user_id>", methods=["PUT", "PATCH"])
@@ -90,6 +87,8 @@ def update_user(user_id: int):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid JSON payload"}), 400
+    
+    is_self = g.current_user.id == user.id
 
     if "name" in data and data["name"] is not None:
         cleaned_name = str(data["name"]).strip()
@@ -110,9 +109,16 @@ def update_user(user_id: int):
         cleaned_role = str(data["role"]).strip().lower()
         if cleaned_role not in ALLOWED_ROLES:
             return jsonify({"error": "Invalid role. Allowed roles: client, admin"}), 400
+        if is_self and cleaned_role != user.role:
+            return jsonify ({"error": "Admins cannot change their own role"}), 400
         user.role = cleaned_role
 
-    if "is_active" in data and isinstance(data["is_active"], bool):
+    if "is_active" in data:
+        if not isinstance(data["is_active"], bool):
+            return jsonify({"error": "is_active must be a boolean"}), 400
+        if is_self and data["is_active"] is False:
+            return jsonify({"error": "Admins cannot deactivate their own account"}), 400
+            
         user.is_active = data["is_active"]
 
     if "password" in data and data["password"]:

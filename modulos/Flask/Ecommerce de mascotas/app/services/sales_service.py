@@ -5,6 +5,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 from ..extensions import db
 from ..models import Cart, CartItem, Invoice, InvoiceItem, Product, Return, User
+from .invoice_cache import (
+    get_cached_invoice_by_number,
+    get_cached_invoices_list,
+    invalidate_invoice_caches,
+    set_cached_invoice_by_number,
+    set_cached_invoices_list,
+)
 
 
 class SalesServiceError(Exception):
@@ -51,6 +58,18 @@ def _invalidate_products_cache(product_ids: list[int]) -> None:
 
     for product_id in dict.fromkeys(product_ids):
         invalidate_product_caches(product_id)
+
+
+def _invalidate_invoices_cache(
+    invoice_id: int | None = None,
+    invoice_number: str | None = None,
+    user_id: int | None = None,
+) -> None:
+    invalidate_invoice_caches(
+        invoice_id=invoice_id,
+        invoice_number=invoice_number,
+        user_id=user_id,
+    )
 
 
 def serialize_cart(cart: Cart) -> dict:
@@ -358,6 +377,11 @@ def checkout_cart(user_id: int, data: dict) -> Invoice:
         raise SalesServiceError("Could not complete checkout due to a conflict.", 409)
 
     _invalidate_products_cache(product_ids)
+    _invalidate_invoices_cache(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        user_id=user_id,
+    )
 
     return (
         Invoice.query.options(*_invoice_options())
@@ -366,18 +390,36 @@ def checkout_cart(user_id: int, data: dict) -> Invoice:
     )
 
 
-def list_invoices(current_user: User, target_user_id: int | None = None) -> list[Invoice]:
+def list_invoices(current_user: User, target_user_id: int | None = None) -> list[dict]:
+    scope = "admin" if current_user.role == "admin" else "user"
+    effective_user_id = target_user_id if scope == "admin" else current_user.id
+
+    cached = get_cached_invoices_list(scope=scope, target_user_id=effective_user_id)
+    if cached is not None:
+        return cached
+
     query = Invoice.query.options(*_invoice_options())
-    if current_user.role == "admin":
+    if scope == "admin":
         if target_user_id is not None:
             query = query.filter_by(user_id=target_user_id)
     else:
         query = query.filter_by(user_id=current_user.id)
-    return query.order_by(Invoice.id.desc()).all()
+
+    invoices = query.order_by(Invoice.id.desc()).all()
+    serialized = [serialize_invoice(inv) for inv in invoices]
+    set_cached_invoices_list(serialized, scope=scope, target_user_id=effective_user_id)
+    return serialized
 
 
-def get_invoice_by_number(invoice_number: str, current_user: User) -> Invoice:
+def get_invoice_by_number(invoice_number: str, current_user: User) -> dict:
     normalized = (invoice_number or "").strip().upper()
+
+    cached = get_cached_invoice_by_number(normalized)
+    if cached is not None:
+        if current_user.role != "admin" and cached.get("user_id") != current_user.id:
+            raise SalesServiceError("You do not have permission to view this invoice.", 403)
+        return cached
+
     invoice = (
         Invoice.query.options(*_invoice_options())
         .filter_by(invoice_number=normalized)
@@ -389,7 +431,13 @@ def get_invoice_by_number(invoice_number: str, current_user: User) -> Invoice:
     if current_user.role != "admin" and invoice.user_id != current_user.id:
         raise SalesServiceError("You do not have permission to view this invoice.", 403)
 
-    return invoice
+    payload = serialize_invoice(invoice)
+    set_cached_invoice_by_number(
+        invoice_number=invoice.invoice_number,
+        payload=payload,
+        invoice_id=invoice.id,
+    )
+    return payload
 
 
 def update_invoice(invoice_id: int, data: dict) -> Invoice:
@@ -408,16 +456,37 @@ def update_invoice(invoice_id: int, data: dict) -> Invoice:
         invoice.billing_address = cleaned
 
     if "status" in data and data["status"] is not None:
-        allowed_statuses = {"paid", "partially_returned", "returned", "cancelled"}
+        blocked_direct_statuses = {"returned", "cancelled"}
+        allowed_manual_statuses = {"paid", "partially_returned"}
         cleaned_status = str(data["status"]).strip().lower()
-        if cleaned_status not in allowed_statuses:
+
+        if cleaned_status in blocked_direct_statuses:
             raise SalesServiceError(
-                f"Invalid invoice status. Allowed: {', '.join(sorted(allowed_statuses))}.",
+                f"Status '{cleaned_status}' cannot be set directly via update_invoice; "
+                "use the returns or cancellation workflow.",
                 400,
             )
+
+        if cleaned_status not in allowed_manual_statuses:
+            raise SalesServiceError(
+                f"Invalid invoice status. Allowed: {', '.join(sorted(allowed_manual_statuses))}.",
+                400,
+            )
+
+        if invoice.status in blocked_direct_statuses and cleaned_status != invoice.status:
+            raise SalesServiceError(
+                f"Cannot change status of a {invoice.status} invoice.",
+                409,
+            )
+
         invoice.status = cleaned_status
 
     db.session.commit()
+    _invalidate_invoices_cache(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        user_id=invoice.user_id,
+    )
     return invoice
 
 
@@ -430,6 +499,14 @@ def delete_invoice(invoice_id: int) -> None:
     if not invoice:
         raise SalesServiceError(f"Invoice with ID {invoice_id} not found.", 404)
 
+    if invoice.returns:
+        raise SalesServiceError(
+            "Cannot delete an invoice that has associated returns.",
+            409,
+        )
+
+    invoice_number = invoice.invoice_number
+    user_id = invoice.user_id
     product_ids = [item.product_id for item in invoice.items]
     products_by_id = (
         {p.id: p for p in Product.query.filter(Product.id.in_(product_ids)).all()}
@@ -454,6 +531,11 @@ def delete_invoice(invoice_id: int) -> None:
         raise SalesServiceError("Could not delete invoice due to a conflict.", 409)
 
     _invalidate_products_cache(restored_product_ids)
+    _invalidate_invoices_cache(
+        invoice_id=invoice_id,
+        invoice_number=invoice_number,
+        user_id=user_id,
+    )
 
 
 def create_return(invoice_number: str, data: dict) -> Return:
@@ -504,4 +586,9 @@ def create_return(invoice_number: str, data: dict) -> Return:
 
     db.session.commit()
     _invalidate_products_cache([invoice_item.product_id])
+    _invalidate_invoices_cache(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        user_id=invoice.user_id,
+    )
     return return_record

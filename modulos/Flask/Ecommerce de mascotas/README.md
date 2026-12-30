@@ -90,117 +90,89 @@ erDiagram
     PRODUCTS ||--o{ INVOICE_ITEMS : "vendido_en"
     INVOICES ||--o{ RETURNS : "registra"
     INVOICE_ITEMS ||--o{ RETURNS : "devuelve"
+```
 
-Roles y control de acceso (RBAC)
+## Roles y control de acceso (RBAC)
 
-Rol Alcance principal
+- **`client`:** Registro/login, consulta de perfil, gestión de su carrito abierto (`open`), checkout y consulta de sus propias facturas.
+- **`admin`:** Todo lo de `client` más CRUD de usuarios (evitando auto-eliminación y bloqueos inseguros sobre el propio admin), creación/edición/desactivación de productos (`include_inactive`), listado/filtrado de carritos y facturas, actualización/eliminación controlada de facturas y registro de devoluciones.
 
-client:  Registro/login, gestión de su propio carrito abierto (open), checkout,
-        consulta de sus propias facturas y solicitudes de devolución según reglas de negocio.
+## Endpoints principales (según `flask routes`)
 
-admin:  Todo lo de client más CRUD de usuarios (evitando auto-eliminación), creación/edición desactivación de productos (incluyendo include_inactive), listado/filtrado de carritos y      facturas de cualquier usuario, actualización/eliminación de facturas y gestión de  devoluciones.        
+Los endpoints protegidos requieren autenticación por token (`@token_required`) y, cuando aplique, validación de rol (`@role_required("admin")` / `@admin_required`).
 
+### Salud y autenticación
+- `GET /health`
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `GET /api/auth/me`
 
-Endpoints principales
+### Usuarios (`admin`)
+- `GET /api/users`
+- `POST /api/users`
+- `GET /api/users/<int:user_id>`
+- `PATCH` / `PUT /api/users/<int:user_id>`
+- `DELETE /api/users/<int:user_id>`
 
-Los endpoints protegidos requieren autenticación por token (@token_required) y, cuando aplique, validación de rol (@role_required("admin")).
+### Productos
+- `GET /api/products` — Lista productos activos (o todos con `?include_inactive=true` para `admin`); soporta `?category=`.
+- `GET /api/products/<int:product_id>` — Detalle de producto.
+- `POST /api/products` — Crea producto (`admin`).
+- `PATCH` / `PUT /api/products/<int:product_id>` — Edita producto (`admin`).
+- `DELETE /api/products/<int:product_id>` — Desactiva producto (`is_active = False`, `admin`).
 
-Autenticación y usuarios
-POST /api/auth/register — Registra un usuario forzando el rol client.
+### Ventas, carritos, facturas y devoluciones
+- `GET /api/sales/carts` — Lista carritos (propios o filtrados por `user_id` si es `admin`).
+- `POST /api/sales/carts` — Crea carrito abierto (`409` si ya existe uno).
+- `GET /api/sales/carts/current` — Consulta carrito abierto (solo lectura; `404` si no existe).
+- `PATCH /api/sales/carts/<int:cart_id>/cancel` — Cancela un carrito abierto.
+- `POST /api/sales/carts/items` — Agrega o acumula ítem validando stock.
+- `PATCH /api/sales/carts/items/<int:item_id>` — Actualiza cantidad de un ítem.
+- `DELETE /api/sales/carts/items/<int:item_id>` — Elimina un ítem del carrito.
+- `POST /api/sales/checkout` — Descuenta stock, genera `Invoice` (`paid`) y marca el carrito como `checked_out`.
+- `GET /api/sales/invoices` — Lista facturas.
+- `GET /api/sales/invoices/<string:invoice_number>` — Consulta factura por número.
+- `PATCH` / `PUT /api/sales/invoices/<int:invoice_id>` — Actualiza datos permitidos de factura (bloqueando transiciones directas inválidas como `returned` o `cancelled`).
+- `DELETE /api/sales/invoices/<int:invoice_id>` — Elimina factura si no tiene devoluciones asociadas (o devuelve `409` si existe `Return`) y restaura stock pendiente.
+- `POST /api/sales/invoices/<string:invoice_number>/returns` — Registra devolución parcial o total (`admin`), reintegra stock y actualiza estado.
 
-POST /api/auth/login — Autentica credenciales y emite token JWT.
+## Caché con Redis y prevención de N+1
 
-GET /api/users — Lista usuarios (admin).
+- **Listados de productos (`products:list:*`):** Respetan `CACHE_DEFAULT_TTL` (por defecto `300 s`) y se invalidan al mutar productos, checkout o devoluciones.
+- **Detalle de producto (`product:{id}:inactive={0|1}`):** TTL dedicado (por ejemplo `600 s`) para reducir lecturas repetidas manteniendo claves separadas por visibilidad e invalidación en cambios de stock/catálogo.
+- **Facturas (`invoice:*` / `invoices:list:*`):** TTL acotado para balancear latencia y frescura, invalidado en checkout, edición, eliminación o devoluciones.
+- **Eager loading y lotes:** `selectinload` / `joinedload` en consultas de carritos y facturas, más precarga por lotes con `Product.id.in_(product_ids)`.
 
-GET /api/users/<id> — Obtiene un usuario (admin).
+## Justificaciones técnicas
 
-POST /api/users — Crea un usuario (admin).
+- **Snapshot de precios e ítems:** Protege el historial contable frente a cambios futuros en `Product.price`.
+- **Restricciones en BD (`CheckConstraint` / `UniqueConstraint`):** Impiden stock/precios negativos, `returned_quantity <= quantity` y duplicados.
+- **Capa de servicios (`product_service.py`, `sales_service.py`):** Centraliza validaciones, transacciones e invalidación de caché.
+- **Invalidación diferida:** Evita importaciones circulares entre servicios al sincronizar caché tras cambios de stock.
 
-PATCH /api/users/<id> — Actualiza datos/rol/estado (admin).
+## Configuración y ejecución
 
-DELETE /api/users/<id> — Elimina un usuario (admin, bloqueando auto-eliminación).
-
-Productos
-GET /api/products — Lista productos activos (o todos con ?include_inactive=true para admin); soporta filtro por ?category=.
-
-GET /api/products/<id> — Obtiene el detalle de un producto.
-
-POST /api/products — Crea un producto (admin).
-
-PUT /api/products/<id> / PATCH /api/products/<id> — Edita un producto (admin).
-
-DELETE /api/products/<id> — Desactiva un producto (is_active = False, admin).
-
-Carritos, checkout, facturas y devoluciones
-GET /api/carts/current — Consulta el carrito abierto del usuario (solo lectura; 404 si no existe).
-
-POST /api/carts — Crea explícitamente un carrito abierto (409 si ya existe uno abierto).
-
-GET /api/carts — Lista carritos (propios o filtrados por user_id si es admin).
-
-POST /api/carts/<id>/cancel — Cancela un carrito abierto.
-
-POST /api/carts/items — Agrega o acumula un producto en el carrito abierto validando stock.
-
-PATCH /api/carts/items/<item_id> — Actualiza cantidad de un ítem.
-
-DELETE /api/carts/items/<item_id> — Elimina un ítem del carrito.
-
-POST /api/carts/checkout — Descuenta stock en lote, genera Invoice (paid) y marca el carrito como checked_out.
-
-GET /api/invoices — Lista facturas.
-
-GET /api/invoices/<invoice_number> — Consulta factura por número.
-
-PATCH /api/invoices/<id> — Actualiza dirección de facturación o estado (paid, partially_returned, returned, cancelled).
-
-DELETE /api/invoices/<id> — Elimina factura y restaura stock pendiente de devolver.
-
-POST /api/invoices/<invoice_number>/returns — Registra devolución parcial o total, reintegra stock y actualiza el estado de la factura.
-
-
-Caché con Redis y prevención de N+1
-
-
-Claves y TTL: el servicio de productos cachea listados (products:list:inactive={0|1}:cat={categoria}) respetando CACHE_DEFAULT_TTL (por defecto 300 s) y soporta TTL dedicado para detalle.
-
-Invalidación: al crear, actualizar o desactivar un producto —y también tras checkout_cart, delete_invoice y create_return cuando muta stock— se invoca invalidate_product_caches(product_id) para evitar lecturas obsoletas.
-
-Eager loading y lotes: en sales_service.py, _cart_options() y _invoice_options() usan selectinload + joinedload para evitar N+1 al serializar, y tanto checkout_cart como delete_invoice precargan productos con Product.id.in_(product_ids).
-
-Justificaciones técnicas
-Snapshot de precios e ítems (CartItem.unit_price, InvoiceItem.unit_price / line_total): protege el historial contable frente a cambios futuros en Product.price.
-
-Restricciones a nivel de BD (CheckConstraint y UniqueConstraint): impiden stock/precios negativos, devoluciones mayores a la cantidad comprada (returned_quantity <= quantity) y duplicados de producto por carrito/factura.
-
-Separación en capa de servicios (product_service.py, sales_service.py): centraliza validaciones, transacciones (commit/rollback), invalidación de caché y reglas de autorización fuera de los blueprints.
-
-Invalidación diferida en sales_service.py: evita importaciones circulares con product_service.py al invalidar caché luego de confirmar cambios de stock.
-
-
-
-Configuración y ejecución
-
-
-1. Variables de entorno
-Copia .env.example a .env y completa tus credenciales locales (nunca subas .env):
-
-PowerShell
-Copy-Item .env.example .env
-
-Variables clave: DATABASE_URL, JWT_SECRET_KEY, REDIS_URL, CACHE_DEFAULT_TTL, PORT, FLASK_DEBUG.
-
-2. Levantar PostgreSQL y Redis
-Asegúrate de tener ambos servicios activos en los puertos configurados (5432 y 6379) y la base de datos creada (por ejemplo pet_ecommerce_db).
-
-3. Instalar dependencias y correr la API
-
-PowerShell
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-.\venv\Scripts\python.exe .\run.py
-
-4. Correr los tests
-PowerShell
-.\venv\Scripts\python.exe .\run_tests.py
-
-Esto ejecuta la suite con pytest y genera el reporte en test_report.txt (8 passed).
+1. Copia `.env.example` a `.env` y configura `DATABASE_URL`, `JWT_SECRET_KEY`, `REDIS_URL`, `CACHE_DEFAULT_TTL`, `PORT` y `FLASK_DEBUG`.
+2. Levanta PostgreSQL (`5432`) y Redis (`6379`) y crea la base de datos (por ejemplo `pet_ecommerce_db`).
+3. Instala dependencias:
+   ```powershell
+   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+4. Crea el primer usuario administrador con el comando CLI:
+   ```powershell
+   $env:PYTHONPATH = "."
+   $env:FLASK_APP = "app:create_app"
+   flask create-admin
+   ```
+   *(Ajusta los argumentos si tu comando `create-admin` solicita email/password/nombre por flags o variables de entorno.)*
+5. Inicia la API:
+   ```powershell
+   .\venv\Scripts\python.exe .\run.py
+   ```
+6. Corre las pruebas y genera el reporte en UTF-8:
+   ```powershell
+   Remove-Item .\test_report.txt -ErrorAction SilentlyContinue
+   $env:PYTHONPATH = "."
+   python -m pytest -v --ignore=test_report.txt | Out-File -FilePath .\test_report.txt -Encoding utf8
+   ```
+   Resultado actual: **11 passed**.

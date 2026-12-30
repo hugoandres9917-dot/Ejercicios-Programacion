@@ -1,4 +1,4 @@
-#sale.py
+ # app/routes/sales.py
 
 from flask import Blueprint, g, jsonify, request
 from ..services.sales_service import (
@@ -42,6 +42,11 @@ def _parse_optional_user_id_param() -> tuple[int | None, tuple | None]:
     if user_id <= 0:
         return None, (jsonify({"error": "user_id must be greater than zero"}), 400)
     return user_id, None
+
+
+def _invoice_payload(invoice) -> dict:
+    return invoice if isinstance(invoice, dict) else serialize_invoice(invoice)
+
 
 @sales_bp.get("/carts")
 @token_required
@@ -142,7 +147,7 @@ def checkout():
     except SalesServiceError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 
-    return jsonify({"invoice": serialize_invoice(invoice)}), 201
+    return jsonify({"invoice": _invoice_payload(invoice)}), 201
 
 
 @sales_bp.get("/invoices")
@@ -153,7 +158,7 @@ def get_user_invoices():
         return err_response
 
     invoices = list_invoices(g.current_user, target_user_id=target_user_id)
-    return jsonify({"invoices": [serialize_invoice(inv) for inv in invoices]}), 200
+    return jsonify({"invoices": [_invoice_payload(inv) for inv in invoices]}), 200
 
 
 @sales_bp.get("/invoices/<string:invoice_number>")
@@ -164,7 +169,7 @@ def read_invoice(invoice_number: str):
     except SalesServiceError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 
-    return jsonify({"invoice": serialize_invoice(invoice)}), 200
+    return jsonify({"invoice": _invoice_payload(invoice)}), 200
 
 
 @sales_bp.route("/invoices/<int:invoice_id>", methods=["PUT", "PATCH"])
@@ -179,7 +184,7 @@ def edit_invoice(invoice_id: int):
     except SalesServiceError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 
-    return jsonify({"invoice": serialize_invoice(invoice)}), 200
+    return jsonify({"invoice": _invoice_payload(invoice)}), 200
 
 
 @sales_bp.delete("/invoices/<int:invoice_id>")
@@ -224,5 +229,5 @@ def register_return(invoice_number: str):
                 else None
             ),
         },
-        "invoice": serialize_invoice(invoice),
+        "invoice": _invoice_payload(invoice),
     }), 201

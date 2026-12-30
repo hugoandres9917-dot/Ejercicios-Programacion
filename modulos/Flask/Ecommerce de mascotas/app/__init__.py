@@ -20,7 +20,7 @@ def create_app(config_class: type[Config] = Config) -> Flask:
     from .routes.users import users_bp
 
     app.register_blueprint(api_bp, url_prefix="/api")
-    app.register_blueprint(users_bp, url_prefix="/api")
+    app.register_blueprint(users_bp, url_prefix="/api/users")
 
     # Comandos CLI (ej. flask create-admin)
     register_commands(app)
